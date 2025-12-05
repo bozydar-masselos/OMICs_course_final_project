@@ -1,0 +1,294 @@
+---
+title: "OMICs course final assignment part 1"
+output:
+  html_document:
+    df_print: paged
+editor_options:
+  markdown:
+    wrap: sentence
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,        # show code
+  include = TRUE,
+  warning = TRUE,    # don't show warnings
+  message = TRUE,    # don't show messages
+  fig.show = "asis",
+  dev = "png",
+  fig.width = 8,      # width in inches
+  fig.height = 6,     # height in inches
+  fig.align = "center",
+  out.width = "100%",  # scale to full container width 
+  cache = FALSE
+)
+```
+
+#### OMICS course: final project code n report
+
+This is a report of the code used to run an sc-genomics pipeline based on a [tutorial](https://satijalab.org/seurat/articles/pbmc3k_tutorial#setup-the-seurat-object) for the Seurat software.
+
+The analysis refers to a dataset of Peripheral Blood Mononuclear Cells (PBMC) from 10X Genomics.
+It contains 2,700 single cells sequenced with Illumina NextSeq500.
+
+```{r}
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(ggplot2)
+
+```
+
+```{r, message = FALSE, warning = FALSE}
+pbmc.data <- Read10X(data.dir = "./Data/filtered_gene_bc_matrices/hg19/")
+pbmc <- CreateSeuratObject(counts = pbmc.data, project = "pbmc3k", min.cells = 3, min.features = 200) 
+pbmc
+
+pbmc.data[c("CD3D", "TCL1A", "MS4A1"), 1:30]
+```
+
+### Standard pre-processing.
+
+Everything is stored in the seurat object.
+
+Visualize the QC metrics in order to choose how to filter the cells.
+"percent.mt" shows their % of counts that belong to mitochondria related genes in each cell.
+"nfeatures_RNA" are the number of RNAs located in each cell.
+
+```{r, include = FALSE}
+pbmc[["percent.mt"]] <-  PercentageFeatureSet(pbmc, pattern = "^MT-")
+
+head(pbmc@meta.data,5) 
+
+#Violin plot for the QC metrics
+
+VlnPlot(pbmc, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3 ) 
+
+```
+
+We plot feature with feature and remove what we consider as outliers or data at the margin of the distribution that is: 1) We filter cells with less than 200 and more than 2500 in unique feature counts and 2) We filter cells that have \> 5% mitochondrial counts
+
+```{r ,message = FALSE, warning = FALSE}
+#Visualizing feature-feature relationships with FeatureScatter. 
+plot1 <- FeatureScatter(pbmc, feature1= "nCount_RNA", feature2 = "percent.mt")
+plot2 <- FeatureScatter(pbmc, feature1= "nCount_RNA", feature2 = "nFeature_RNA") 
+plot1 + plot2 
+
+pbmc <- subset(pbmc, subset = nFeature_RNA > 200 & nFeature_RNA <2500 & percent.mt <5) 
+```
+
+#### Normalizing the data
+
+The normalization is for feature expression measurements for each cell by the total expression, multiplied by a scale factor and log-transformed.
+So this is global scaling which assumes that each cells contained originally the same number of RNA molecules.
+
+```{r, warning = FALSE, message = FALSE}
+pbmc <- NormalizeData(pbmc, normalization.method = "LogNormalize", scale.factor = 10000) 
+```
+
+### Feature selection
+
+#### Identify the highly variable features.
+
+Focusing on DE genes can provide significant biological insight in downstream analyses.
+
+```{r ,message = FALSE, warning = FALSE}
+pbmc <- FindVariableFeatures(pbmc, selection.method = "vst", nfeatures = 2000) 
+top10 <- head(VariableFeatures(pbmc), 10) 
+
+plot1 <- VariableFeaturePlot(pbmc) 
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE) 
+plot2 
+```
+
+### Scaling the data and PCA
+
+*Since we will perform a PCA for features (genes) to find possibly functional groupings, we need to scale the data.*
+
+```{r, message = FALSE, warning = FALSE}
+#the scalling is performed on the expression level of each gene. 
+#scalling results in mean expression = 0 and variance across cells=1, which prevent highly expressed genes do dominate. 
+all.genes <- rownames(pbmc)
+pbmc <- ScaleData(pbmc, features = all.genes) 
+
+pbmc <- RunPCA(pbmc, features = VariableFeatures(object = pbmc))
+
+#Visualizing in different ways: 
+print ( pbmc[["pca"]], dims = 1:5, nfeatures = 5) 
+VizDimLoadings(pbmc, dims = 1 : 2, reduction = "pca") 
+DimPlot(pbmc, reduction = "pca") + NoLegend()
+DimHeatmap(pbmc, dims = 1, cells = 500, balanced = TRUE) 
+DimHeatmap(pbmc, dims = 1:10, cells = 500 , balanced = TRUE) 
+
+
+```
+
+In such a highly dimensional analysis is important to interpret somehow the expression profile.
+The easiest way to go is to use the PCs from pca as a metafeature that combines info across a correlated feature set.
+I order to determine which and how many PCs are important we need a scree plot or "elbow plot" .
+Here only 10 PCs are selected.
+Generally selecting more of them is safer.
+
+We can look through each PC in order to identify significant sources of heterogeneity that can have relevant biological meaning to our experiment.
+
+Sometimes rarely expressed genes will be associated with PCs of lower SD contributions.
+
+Choosing to include two-three different data-sets for downstream analysis is also a safe way to go.
+
+```{r, message = FALSE, warning = FALSE}
+ElbowPlot(pbmc)
+```
+
+### Cluster the cells
+
+Clustering can be performed using a set of PCs from the PCA.
+The find neighbors function construct a K-nearest neighbor graph and defines edge weight based on Jaccard similarity.
+
+```{r, message = FALSE, warning = FALSE}
+pbmc <- FindNeighbors(pbmc, dims= 1:10) 
+
+#Calculating cluster with three different resolutions.
+pbmc <-RunUMAP(pbmc, dims= 1:10)
+
+
+pbmc <- FindClusters(pbmc, resolution = 0.5) 
+DimPlot(pbmc, reduction = "umap", label = TRUE, pt.size = 0.5) + NoLegend()
+ggsave("Output/umap_plot_res05.png", width = 8, height = 6, dpi = 300)
+
+pbmc <- FindClusters(pbmc, resolution = 0.8) 
+DimPlot(pbmc, reduction = "umap", label = TRUE, pt.size = 0.5) + NoLegend()
+ggsave("Output/umap_plot_res08.png", width = 8, height = 6, dpi = 300)
+
+pbmc <- FindClusters(pbmc, resolution = 0.3) 
+DimPlot(pbmc, reduction = "umap", label = TRUE, pt.size = 0.5) + NoLegend()
+ggsave("Output/umap_plot_res03.png", width = 8, height = 6, dpi = 300)
+
+head(Idents(pbmc), 5)
+```
+It looks like UMAP grouping between resolution 0.5 and resolution 0.8 
+don't change. 
+
+### Non linear dimensional reduction
+
+Most visualization techniques have strong limitations that don't allow for all underlying complexity to be understood or presented.
+**Biological conclusions should not be made solely on the basis of viz techniques.**
+
+```{r, message = FALSE, warning = FALSE}
+#Running the analyses for different number of PCs to see the effect on UMAP
+
+pbmc <- RunUMAP(pbmc,dims= 1:5)
+DimPlot(pbmc, reduction = "umap")
+ggsave("Output/umap_plot_5dim.png", width = 8, height = 6, dpi = 300)
+```
+
+```{r}
+pbmc <-RunUMAP(pbmc, dims= 1:15)
+DimPlot(pbmc, reduction = "umap")
+ggsave("Output/umap_plot_15dim.png", width = 8, height = 6, dpi = 300)
+```
+
+``` {r}
+pbmc <-RunUMAP(pbmc, dims= 1:10)
+DimPlot(pbmc, reduction = "umap")
+ggsave("Output/umap_plot_10dim.png", width = 8, height = 6, dpi = 300)
+saveRDS(pbmc, file= "./Output/pbmc_tutorial_1_10.rds")
+```
+
+
+> ...and now the fun part
+
+### Finding differentially expressed features
+
+> Seurat can help you find markers that define clusters via differential expression (DE).
+> By default, it identifies positive and negative markers of a single cluster (specified in ident.1), compared to all other cells.
+> FindAllMarkers() automates this process for all clusters, but you can also test groups of clusters vs. each other, or against all cells.
+
+```{r , message = FALSE, warning = FALSE}
+#find all markers of cluster 2 
+cluster2.markers <- FindMarkers(pbmc, ident.1 = 2) 
+head(cluster2.markers, n = 10) 
+
+#find all markers distinguishing cluster 5 from clusters 0 and 3
+cluster5.markers <- FindMarkers(pbmc, ident.1 = 5, ident.2 = c(0,3)) 
+head(cluster5.markers, n = 5) 
+
+
+#find markers for every cluster compared to all remaining cells, report only the positive ones
+pbmc.markers <- FindAllMarkers(pbmc, only.pos = TRUE) 
+pbmc.markers %>% group_by(cluster) %>% dplyr::filter(avg_log2FC > 1) 
+```
+
+#### Different tests for DE in the [vignette](https://satijalab.org/seurat/articles/de_vignette)
+
+The ROC test returns the classification power for any individual marker.
+
+```{r, message = FALSE, warning = FALSE}
+cluster0.markers <- FindMarkers(pbmc, ident.1 = 0 , logfc.threshold = 0.25, test.use = "roc", only.pos = TRUE) 
+#how many have AUC more than 0.7 ?
+cluster0.markers %>% dplyr::filter(myAUC > 0.7) %>% count()
+
+#expression prob distribution across clusters
+VlnPlot(pbmc, features = c("RPS12", "LDHB"))
+
+#plot raw counts
+
+VlnPlot(pbmc, features = c("NKG7", "LDHB"), slot = "counts", log = TRUE) 
+
+#Visualize feature expression on a tSNE or PCA plot) 
+FeaturePlot(pbmc, features = c("MS4A1", "GNLY", "CD3E", "CD14", "FCER1A", "FCGR3A", "LYZ", "PPBP",
+    "CD8A"))
+
+#Expression heatmap for given cells and features, top 10 markers per cluster
+pbmc.markers %>% group_by(cluster) %>% dplyr::filter(avg_log2FC > 1) %>% slice_head(n=10) %>%
+  ungroup() -> top10
+DoHeatmap(pbmc,features = top10$gene) + NoLegend()
+```
+
+#### Assigning cell type identity to clusters
+
+This is relatively sound for this dataset.
+We'll use cannonical markers to match the unbiased clustering to known cell types
+
+```{r, message = FALSE, warning = FALSE}
+pbmc <- FindClusters(pbmc, resolution = 0.5)
+pbmc <- RunUMAP(pbmc, dims = 1:10)
+new.cluster.ids <- c("Naive CD4 T", "CD14+ Mono", "Memory CD4 T", "B", "CD8 T", "FCGR3A+ Mono", "NK", "DC", "Platelet") 
+names(new.cluster.ids) <- levels(pbmc) 
+pbmc <- RenameIdents(pbmc, new.cluster.ids)
+DimPlot(pbmc, reduction = "umap", label = TRUE, pt.size = 0.5) + NoLegend() 
+
+library(ggplot2) 
+plot <- DimPlot(pbmc, reduction = "umap", label= TRUE, label.size = 4.5) + 
+  xlab("UMAP 1") + ylab("UMAP 2 ") + 
+  theme(axis.title = element_text(size = 18), legend.text = element_text(size = 18)) +
+  guides(colour = guide_legend(override.aes = list(size=19)))
+ggsave(filename = "./Output/pbmc3k_umap.jpg", height = 7, width = 12, plot = plot, quality = 70)
+
+saveRDS(pbmc, file = "./Output/pbmc3k_final.rds")
+
+
+sink("./Documents/Session_info_pbmc3k_tut.txt")
+sessionInfo()
+sink()
+```
+#### Resolution affects the amount of clusters that will be used. Lower resolution refers to less clusters. In UMAP the axis distances are arbitrary. They just entail some info of the distance of points in 2D space which tries to represent the true distance in high dimensional space. A general challenge in UMAP is the distance within neighboring points and between global pairs, it is usually adjusting by the "neighbors" hyperparameter.  
+
+#### Markers list of clusters for the PC 10 and resolution = 0.3 . 
+
+```{r}
+markers_pca10_res10 <- FindAllMarkers(
+  pbmc,
+  only.pos = TRUE,            
+  logfc.threshold = 0.25) #minimum log-fold change
+
+write.table(markers_pca10_res10, file = "./Output/markers_pca10_res10.txt", sep = "\t", quote = FALSE, row.names = FALSE) 
+
+```
+
+#### The markers list file can be found in  [GDrive](https://drive.google.com/drive/folders/1tP_eMEBJYQAZyanqS7WE0yiFUZFn3qlM?usp=sharing)
+
+#### Feature plot of CCL5, MS4A1, SEPT5 
+
+```{r}
+FeaturePlot(pbmc, features = c("CCL5", "MS4A1", "SEPT5"))
+```
